@@ -2,15 +2,17 @@ package dontforget_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	deployagramgomock "github.com/deployagram/deployagram-go/gomock"
+	"github.com/deployagram/deployagram-go/gotest"
 	"os"
 	"time"
 
+	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/deployagram/deployagram-go-dontforget-ginkgo-mockgen-confluent-demo/dontforget"
 	"github.com/deployagram/deployagram-go-dontforget-ginkgo-mockgen-confluent-demo/internal/registry"
 	"github.com/deployagram/deployagram-go-dontforget-ginkgo-mockgen-confluent-demo/mocks"
-	
+	deployagramginkgo "github.com/deployagram/deployagram-go/ginkgo"
+	kafkaconfluent "github.com/deployagram/deployagram-go/kafka-confluent"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"go.uber.org/mock/gomock"
@@ -32,7 +34,7 @@ var _ = ginkgo.Describe("SuggestionProcessingTest", func() {
 		startApplication(topic, emailer)
 	})
 
-	
+	deployagramginkgo.Instrument(deployagramginkgo.Config{Name: "SuggestionProcessingTest"})
 
 	ginkgo.It("messageIsProcessed", func() {
 		whenMessageArrivesOnKafka(topic, schemaID)
@@ -64,11 +66,14 @@ func thenTheEmailIs(actual, expected dontforget.EmailRequest) {
 }
 
 func givenEmailerExpectingOneEmail(t ginkgoT, emailed chan<- dontforget.EmailRequest) *mocks.MockEmailSender {
+	recorder := deployagramgomock.NewRecorder(gotest.Environment().Logger, "DontForget")
 	emailer := mocks.NewMockEmailSender(gomock.NewController(t))
 	emailer.EXPECT().SendEmail(gomock.Any(), expectedEmail).Times(1).DoAndReturn(
 		func(_ context.Context, email dontforget.EmailRequest) error {
-			emailed <- email
-			return nil
+			return recorder.Record(emailerCallee, "POST", email, func() error {
+				emailed <- email
+				return nil
+			})
 		})
 	return emailer
 }
@@ -80,7 +85,9 @@ func startApplication(topic string, emailer dontforget.EmailSender) {
 		Group:    consumerGroup,
 		Registry: schemaRegistry(),
 		Mailer:   emailer,
-		
+		WrapConsumer: func(c *kafka.Consumer) dontforget.MessageReader {
+			return kafkaconfluent.NewConsumer(c, gotest.Environment().Logger, "DontForget")
+		},
 	})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(app.Stop)
@@ -97,11 +104,7 @@ func thenEmailerIsCalled(emailed <-chan dontforget.EmailRequest) {
 }
 
 func uniqueTopic(t ginkgoT) string {
-	raw := make([]byte, 4)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatal(err)
-	}
-	topic := topicBase + "-" + hex.EncodeToString(raw)
+	topic := topicBase
 	createTopic(t, topic)
 	return topic
 }
@@ -119,3 +122,7 @@ func registerSchema(t ginkgoT, topic string) int {
 }
 
 var _ = registry.New
+
+// emailerCallee is the Emailer as DontForget calls it. The Emailer belongs to another organisation, so its name is
+// namespaced.
+var emailerCallee = deployagramgomock.Callee{Name: "ORG_ctm_01m2zttafctbr81r36aem7z8qw:Emailer", Endpoint: "Emailer/email"}
